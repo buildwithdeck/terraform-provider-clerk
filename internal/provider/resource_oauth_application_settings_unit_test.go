@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/clerk/clerk-sdk-go/v2"
@@ -20,7 +21,7 @@ const oauthSettingsResponse = `{
 	"object": "oauth_application_settings",
 	"dynamic_oauth_client_registration": true,
 	"dynamic_client_allowed_scopes": null,
-	"default_scopes": ["leve:read"],
+	"default_scopes": ["notes:read"],
 	"oauth_jwt_access_tokens": true,
 	"aud_claim_enabled": false,
 	"aud_claim_refresh_backfill_enabled": false,
@@ -38,6 +39,11 @@ type recordedRequest struct {
 
 func newOAuthSettingsTestServer(t *testing.T) (*httptest.Server, *[]recordedRequest) {
 	t.Helper()
+	return newOAuthSettingsTestServerWith(t, oauthSettingsResponse)
+}
+
+func newOAuthSettingsTestServerWith(t *testing.T, response string) (*httptest.Server, *[]recordedRequest) {
+	t.Helper()
 	var requests []recordedRequest
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := recordedRequest{method: r.Method, path: r.URL.Path}
@@ -49,7 +55,7 @@ func newOAuthSettingsTestServer(t *testing.T) (*httptest.Server, *[]recordedRequ
 		}
 		requests = append(requests, rec)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(oauthSettingsResponse))
+		_, _ = w.Write([]byte(response))
 	}))
 	t.Cleanup(server.Close)
 	return server, &requests
@@ -119,7 +125,7 @@ func TestOAuthApplicationSettingsCreateSendsOnlyConfiguredAttributes(t *testing.
 
 	config := nullOAuthSettingsModel()
 	config.PKCERequired = types.BoolValue(true)
-	config.DefaultScopes = stringSet(t, "leve:read")
+	config.DefaultScopes = stringSet(t, "notes:read")
 
 	resp := &resource.CreateResponse{State: tfsdk.State{Schema: s.Schema}}
 	r.Create(ctx, resource.CreateRequest{Config: oauthSettingsConfig(t, s, config)}, resp)
@@ -134,7 +140,7 @@ func TestOAuthApplicationSettingsCreateSendsOnlyConfiguredAttributes(t *testing.
 	if got.method != http.MethodPatch || got.path != oauthApplicationSettingsPath {
 		t.Fatalf("expected PATCH %s, got %s %s", oauthApplicationSettingsPath, got.method, got.path)
 	}
-	want := map[string]any{"pkce_required": true, "default_scopes": []any{"leve:read"}}
+	want := map[string]any{"pkce_required": true, "default_scopes": []any{"notes:read"}}
 	if !reflect.DeepEqual(got.body, want) {
 		t.Fatalf("PATCH body = %v, want %v", got.body, want)
 	}
@@ -150,10 +156,10 @@ func TestOAuthApplicationSettingsCreateSendsOnlyConfiguredAttributes(t *testing.
 	if !state.DynamicOAuthClientRegistration.ValueBool() || !state.OAuthJWTAccessTokens.ValueBool() {
 		t.Errorf("unset attributes not filled from the response: %+v", state)
 	}
-	if !state.DynamicClientAllowedScopes.IsNull() {
-		t.Errorf("null allowed scopes should stay null, got %v", state.DynamicClientAllowedScopes)
+	if !state.DynamicClientAllowedScopes.Equal(types.SetValueMust(types.StringType, []attr.Value{})) {
+		t.Errorf("null allowed scopes should be stored as an empty set, got %v", state.DynamicClientAllowedScopes)
 	}
-	if !state.DefaultScopes.Equal(stringSet(t, "leve:read")) {
+	if !state.DefaultScopes.Equal(stringSet(t, "notes:read")) {
 		t.Errorf("default_scopes = %v", state.DefaultScopes)
 	}
 }
@@ -173,7 +179,7 @@ func TestOAuthApplicationSettingsUpdateSendsOnlyConfiguredAttributes(t *testing.
 	plan := config
 	plan.ID = types.StringValue(oauthApplicationSettingsID)
 	plan.PKCERequired = types.BoolValue(true) // from prior state
-	plan.DefaultScopes = stringSet(t, "leve:read")
+	plan.DefaultScopes = stringSet(t, "notes:read")
 	planValue := tfsdk.Plan{Schema: s.Schema}
 	if diags := planValue.Set(ctx, &plan); diags.HasError() {
 		t.Fatalf("building plan: %v", diags)
@@ -225,8 +231,8 @@ func TestOAuthApplicationSettingsReadIsGetOnly(t *testing.T) {
 	if !got.PKCERequired.ValueBool() {
 		t.Errorf("pkce_required drift not detected")
 	}
-	if !got.DynamicClientAllowedScopes.IsNull() {
-		t.Errorf("allowed scopes cleared outside Terraform should read as null, got %v", got.DynamicClientAllowedScopes)
+	if !got.DynamicClientAllowedScopes.Equal(types.SetValueMust(types.StringType, []attr.Value{})) {
+		t.Errorf("allowed scopes cleared outside Terraform should read as an empty set, got %v", got.DynamicClientAllowedScopes)
 	}
 }
 
@@ -240,41 +246,110 @@ func TestOAuthApplicationSettingsDeleteMakesNoRequest(t *testing.T) {
 	}
 }
 
-func TestOAuthApplicationSettingsRejectsEmptyScopeSets(t *testing.T) {
-	r := &OAuthApplicationSettingsResource{}
+// An empty set in the configuration resets the list: it is sent as an
+// explicit null, and Clerk's null answer is stored as the configured empty
+// set so the next plan shows no diff.
+func TestOAuthApplicationSettingsEmptyScopeSetResetsTheList(t *testing.T) {
+	server, requests := newOAuthSettingsTestServerWith(t, strings.Replace(oauthSettingsResponse,
+		`"default_scopes": ["notes:read"]`, `"default_scopes": null`, 1))
+	r := newOAuthSettingsTestResource(server.URL)
 	s := oauthSettingsSchema(t, r)
 	ctx := context.Background()
 
-	for _, tc := range []struct {
-		name  string
-		model func() OAuthApplicationSettingsResourceModel
-		fails bool
-	}{
-		{"empty default_scopes", func() OAuthApplicationSettingsResourceModel {
-			m := nullOAuthSettingsModel()
-			m.DefaultScopes = types.SetValueMust(types.StringType, []attr.Value{})
-			return m
-		}, true},
-		{"empty dynamic_client_allowed_scopes", func() OAuthApplicationSettingsResourceModel {
-			m := nullOAuthSettingsModel()
-			m.DynamicClientAllowedScopes = types.SetValueMust(types.StringType, []attr.Value{})
-			return m
-		}, true},
-		{"unset scopes", nullOAuthSettingsModel, false},
-		{"non-empty scopes", func() OAuthApplicationSettingsResourceModel {
-			m := nullOAuthSettingsModel()
-			m.DefaultScopes = stringSet(t, "profile")
-			m.DynamicClientAllowedScopes = stringSet(t, "profile", "email")
-			return m
-		}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			resp := &resource.ValidateConfigResponse{}
-			r.ValidateConfig(ctx, resource.ValidateConfigRequest{Config: oauthSettingsConfig(t, s, tc.model())}, resp)
-			if resp.Diagnostics.HasError() != tc.fails {
-				t.Fatalf("HasError = %v, want %v: %v", resp.Diagnostics.HasError(), tc.fails, resp.Diagnostics)
-			}
-		})
+	config := nullOAuthSettingsModel()
+	config.DefaultScopes = types.SetValueMust(types.StringType, []attr.Value{})
+	config.DynamicClientAllowedScopes = types.SetValueMust(types.StringType, []attr.Value{})
+
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: s.Schema}}
+	r.Create(ctx, resource.CreateRequest{Config: oauthSettingsConfig(t, s, config)}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("Create failed: %v", resp.Diagnostics)
+	}
+	want := map[string]any{"default_scopes": nil, "dynamic_client_allowed_scopes": nil}
+	if len(*requests) != 1 || (*requests)[0].method != http.MethodPatch || !reflect.DeepEqual((*requests)[0].body, want) {
+		t.Fatalf("expected one PATCH with body %v, got %v", want, *requests)
+	}
+
+	var state OAuthApplicationSettingsResourceModel
+	if diags := resp.State.Get(ctx, &state); diags.HasError() {
+		t.Fatalf("reading state: %v", diags)
+	}
+	if !state.DefaultScopes.Equal(config.DefaultScopes) || !state.DynamicClientAllowedScopes.Equal(config.DynamicClientAllowedScopes) {
+		t.Fatalf("configured empty sets not kept: default_scopes=%v allowed=%v", state.DefaultScopes, state.DynamicClientAllowedScopes)
+	}
+
+	// A refresh keeps them too.
+	readResp := &resource.ReadResponse{State: tfsdk.State{Schema: s.Schema}}
+	r.Read(ctx, resource.ReadRequest{State: resp.State}, readResp)
+	if readResp.Diagnostics.HasError() {
+		t.Fatalf("Read failed: %v", readResp.Diagnostics)
+	}
+	var refreshed OAuthApplicationSettingsResourceModel
+	if diags := readResp.State.Get(ctx, &refreshed); diags.HasError() {
+		t.Fatalf("reading state: %v", diags)
+	}
+	if !refreshed.DefaultScopes.Equal(config.DefaultScopes) || !refreshed.DynamicClientAllowedScopes.Equal(config.DynamicClientAllowedScopes) {
+		t.Fatalf("empty sets lost on refresh: default_scopes=%v allowed=%v", refreshed.DefaultScopes, refreshed.DynamicClientAllowedScopes)
+	}
+}
+
+// Removing a configured `[]` while changing something else: the plan keeps
+// `[]` from prior state, the attribute is not sent, Clerk still reports null,
+// and the resulting state must equal the plan or Terraform rejects the apply.
+func TestOAuthApplicationSettingsRemovedEmptyScopeSetMatchesPlan(t *testing.T) {
+	server, requests := newOAuthSettingsTestServerWith(t, strings.Replace(oauthSettingsResponse,
+		`"default_scopes": ["notes:read"]`, `"default_scopes": null`, 1))
+	r := newOAuthSettingsTestResource(server.URL)
+	s := oauthSettingsSchema(t, r)
+	ctx := context.Background()
+
+	config := nullOAuthSettingsModel()
+	config.PKCERequired = types.BoolValue(true)
+
+	empty := types.SetValueMust(types.StringType, []attr.Value{})
+	plan := config
+	plan.ID = types.StringValue(oauthApplicationSettingsID)
+	plan.DefaultScopes = empty
+	plan.DynamicClientAllowedScopes = empty
+	plan.DynamicOAuthClientRegistration = types.BoolValue(true)
+	plan.OAuthJWTAccessTokens = types.BoolValue(true)
+	plan.AudClaimEnabled = types.BoolValue(false)
+	plan.AudClaimRefreshBackfillEnabled = types.BoolValue(false)
+	plan.ClientIDMetadataDocumentsAdvertised = types.BoolValue(false)
+	plan.ClientIDMetadataDocumentsOnlyAllowPreRegisteredClients = types.BoolValue(false)
+	plan.ClientIDMetadataDocumentsBlockImplicitlyAllowedClients = types.BoolValue(false)
+	planValue := tfsdk.Plan{Schema: s.Schema}
+	if diags := planValue.Set(ctx, &plan); diags.HasError() {
+		t.Fatalf("building plan: %v", diags)
+	}
+
+	resp := &resource.UpdateResponse{State: tfsdk.State{Schema: s.Schema}}
+	r.Update(ctx, resource.UpdateRequest{Config: oauthSettingsConfig(t, s, config), Plan: planValue}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("Update failed: %v", resp.Diagnostics)
+	}
+	if want := map[string]any{"pkce_required": true}; len(*requests) != 1 || !reflect.DeepEqual((*requests)[0].body, want) {
+		t.Fatalf("expected one PATCH with body %v, got %v", want, *requests)
+	}
+	if !resp.State.Raw.Equal(planValue.Raw) {
+		t.Fatalf("state does not match plan:\nstate %v\nplan  %v", resp.State.Raw, planValue.Raw)
+	}
+}
+
+// A configuration that sets nothing reads the settings instead of sending an
+// empty PATCH.
+func TestOAuthApplicationSettingsEmptyConfigurationOnlyReads(t *testing.T) {
+	server, requests := newOAuthSettingsTestServer(t)
+	r := newOAuthSettingsTestResource(server.URL)
+	s := oauthSettingsSchema(t, r)
+
+	resp := &resource.CreateResponse{State: tfsdk.State{Schema: s.Schema}}
+	r.Create(context.Background(), resource.CreateRequest{Config: oauthSettingsConfig(t, s, nullOAuthSettingsModel())}, resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatalf("Create failed: %v", resp.Diagnostics)
+	}
+	if len(*requests) != 1 || (*requests)[0].method != http.MethodGet {
+		t.Fatalf("expected one GET, got %v", *requests)
 	}
 }
 

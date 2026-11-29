@@ -2,7 +2,9 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"reflect"
 
 	"github.com/clerk/clerk-sdk-go/v2"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -23,10 +25,9 @@ const (
 )
 
 var (
-	_ resource.Resource                   = &OAuthApplicationSettingsResource{}
-	_ resource.ResourceWithConfigure      = &OAuthApplicationSettingsResource{}
-	_ resource.ResourceWithImportState    = &OAuthApplicationSettingsResource{}
-	_ resource.ResourceWithValidateConfig = &OAuthApplicationSettingsResource{}
+	_ resource.Resource                = &OAuthApplicationSettingsResource{}
+	_ resource.ResourceWithConfigure   = &OAuthApplicationSettingsResource{}
+	_ resource.ResourceWithImportState = &OAuthApplicationSettingsResource{}
 )
 
 func NewOAuthApplicationSettingsResource() resource.Resource {
@@ -73,21 +74,23 @@ type oauthApplicationSettings struct {
 	ClientIDMetadataDocumentsBlockImplicitlyAllowedClients bool     `json:"client_id_metadata_documents_block_implicitly_allowed_clients"`
 }
 
-// updateOAuthApplicationSettingsParams is the PATCH body. Every field is a
-// pointer with omitempty, so only the attributes set in the configuration are
-// sent and everything else on the instance is left as it is.
+// updateOAuthApplicationSettingsParams is the PATCH body. Every field is
+// omitted when empty, so only the attributes set in the configuration are
+// sent and everything else on the instance is left as it is. The scope lists
+// are raw JSON so that an empty set in the configuration can be sent as an
+// explicit null, which resets the list.
 type updateOAuthApplicationSettingsParams struct {
 	clerk.APIParams
-	DynamicOAuthClientRegistration                         *bool     `json:"dynamic_oauth_client_registration,omitempty"`
-	DynamicClientAllowedScopes                             *[]string `json:"dynamic_client_allowed_scopes,omitempty"`
-	DefaultScopes                                          *[]string `json:"default_scopes,omitempty"`
-	OAuthJWTAccessTokens                                   *bool     `json:"oauth_jwt_access_tokens,omitempty"`
-	AudClaimEnabled                                        *bool     `json:"aud_claim_enabled,omitempty"`
-	AudClaimRefreshBackfillEnabled                         *bool     `json:"aud_claim_refresh_backfill_enabled,omitempty"`
-	PKCERequired                                           *bool     `json:"pkce_required,omitempty"`
-	ClientIDMetadataDocumentsAdvertised                    *bool     `json:"client_id_metadata_documents_advertised,omitempty"`
-	ClientIDMetadataDocumentsOnlyAllowPreRegisteredClients *bool     `json:"client_id_metadata_documents_only_allow_pre_registered_clients,omitempty"`
-	ClientIDMetadataDocumentsBlockImplicitlyAllowedClients *bool     `json:"client_id_metadata_documents_block_implicitly_allowed_clients,omitempty"`
+	DynamicOAuthClientRegistration                         *bool           `json:"dynamic_oauth_client_registration,omitempty"`
+	DynamicClientAllowedScopes                             json.RawMessage `json:"dynamic_client_allowed_scopes,omitempty"`
+	DefaultScopes                                          json.RawMessage `json:"default_scopes,omitempty"`
+	OAuthJWTAccessTokens                                   *bool           `json:"oauth_jwt_access_tokens,omitempty"`
+	AudClaimEnabled                                        *bool           `json:"aud_claim_enabled,omitempty"`
+	AudClaimRefreshBackfillEnabled                         *bool           `json:"aud_claim_refresh_backfill_enabled,omitempty"`
+	PKCERequired                                           *bool           `json:"pkce_required,omitempty"`
+	ClientIDMetadataDocumentsAdvertised                    *bool           `json:"client_id_metadata_documents_advertised,omitempty"`
+	ClientIDMetadataDocumentsOnlyAllowPreRegisteredClients *bool           `json:"client_id_metadata_documents_only_allow_pre_registered_clients,omitempty"`
+	ClientIDMetadataDocumentsBlockImplicitlyAllowedClients *bool           `json:"client_id_metadata_documents_block_implicitly_allowed_clients,omitempty"`
 }
 
 func (r *OAuthApplicationSettingsResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -160,13 +163,13 @@ func (r *OAuthApplicationSettingsResource) Schema(_ context.Context, _ resource.
 			"dynamic_client_allowed_scopes": optionalScopes(
 				"The most a dynamically registered or automatically admitted Client ID Metadata Document (CIMD) " +
 					"client can be granted. Built-in scope keys and custom scope keys from the instance's scope " +
-					"catalog; Clerk rejects unknown keys. `default_scopes` must be a subset. Null means no " +
-					"instance-wide ceiling. Must not be empty when set. Leave unset to keep the instance's current value."),
+					"catalog; Clerk rejects unknown keys. `default_scopes` must be a subset. Set to `[]` to remove " +
+					"the instance-wide ceiling; `[]` in state means there is none. Leave unset to keep the instance's current value."),
 			"default_scopes": optionalScopes(
 				"Scopes assigned when a dynamically registered or first-contact CIMD client omits `scope`. " +
 					"Built-in scope keys and custom scope keys from the instance's scope catalog; Clerk rejects " +
-					"unknown keys and `offline_access`. Null means Clerk's defaults. Must not be empty when set. " +
-					"Leave unset to keep the instance's current value."),
+					"unknown keys and `offline_access`. Set to `[]` to reset to Clerk's defaults; `[]` in " +
+					"state means Clerk's defaults apply. Leave unset to keep the instance's current value."),
 			"oauth_jwt_access_tokens": optionalBool(
 				"Whether OAuth access tokens are JWTs. When false, they are opaque."),
 			"aud_claim_enabled": optionalBool(
@@ -182,29 +185,6 @@ func (r *OAuthApplicationSettingsResource) Schema(_ context.Context, _ resource.
 			"client_id_metadata_documents_block_implicitly_allowed_clients": optionalBool(
 				"Whether recorded implicitly allowed CIMD clients are rejected on future lookups. Does not revoke issued access tokens."),
 		},
-	}
-}
-
-// ValidateConfig rejects empty scope sets. Clerk stores an empty list as null
-// (Clerk's defaults, or no ceiling), so an empty set would never match what
-// the API returns after apply.
-func (r *OAuthApplicationSettingsResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
-	var config OAuthApplicationSettingsResourceModel
-	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-	for name, value := range map[string]types.Set{
-		"dynamic_client_allowed_scopes": config.DynamicClientAllowedScopes,
-		"default_scopes":                config.DefaultScopes,
-	} {
-		if !value.IsNull() && !value.IsUnknown() && len(value.Elements()) == 0 {
-			resp.Diagnostics.AddAttributeError(
-				path.Root(name),
-				"Empty scope set",
-				"Clerk stores an empty list as null. Remove the attribute to keep the instance's current value instead.",
-			)
-		}
 	}
 }
 
@@ -235,11 +215,20 @@ func (r *OAuthApplicationSettingsResource) apply(ctx context.Context, config tfC
 		return
 	}
 
-	apiReq := clerk.NewAPIRequest(http.MethodPatch, oauthApplicationSettingsPath)
-	apiReq.SetParams(params)
+	// A configuration that sets nothing changes nothing: read the current
+	// settings instead of sending an empty PATCH.
+	apiReq := clerk.NewAPIRequest(http.MethodGet, oauthApplicationSettingsPath)
+	if !reflect.DeepEqual(*params, updateOAuthApplicationSettingsParams{}) {
+		apiReq = clerk.NewAPIRequest(http.MethodPatch, oauthApplicationSettingsPath)
+		apiReq.SetParams(params)
+	}
 	settings := &oauthApplicationSettings{}
 	if err := r.backend.Call(ctx, apiReq, settings); err != nil {
-		diags.AddError("Unable to update OAuth application settings", err.Error())
+		action := "update"
+		if apiReq.Method == http.MethodGet {
+			action = "read"
+		}
+		diags.AddError("Unable to "+action+" OAuth application settings", err.Error())
 		return
 	}
 
@@ -299,13 +288,23 @@ func buildOAuthApplicationSettingsParams(ctx context.Context, model *OAuthApplic
 		}
 		return clerk.Bool(value.ValueBool())
 	}
-	scopesParam := func(value types.Set) *[]string {
+	// An empty set is sent as null, which resets the list on Clerk's side:
+	// Clerk's default scopes, or no allowed-scopes ceiling.
+	scopesParam := func(value types.Set) json.RawMessage {
 		if value.IsNull() || value.IsUnknown() {
 			return nil
 		}
 		var scopes []string
 		diags.Append(value.ElementsAs(ctx, &scopes, false)...)
-		return &scopes
+		if len(scopes) == 0 {
+			return json.RawMessage("null")
+		}
+		raw, err := json.Marshal(scopes)
+		if err != nil {
+			diags.AddError("Unable to encode scopes", err.Error())
+			return nil
+		}
+		return raw
 	}
 
 	params.DynamicOAuthClientRegistration = boolParam(model.DynamicOAuthClientRegistration)
@@ -321,11 +320,15 @@ func buildOAuthApplicationSettingsParams(ctx context.Context, model *OAuthApplic
 	return params, diags
 }
 
+// mapOAuthApplicationSettingsToModel overwrites model with Clerk's settings.
+// Clerk reports a reset scope list as null; it is stored as an empty set,
+// the configuration value that requests the reset, so a configured `[]`, a
+// removed attribute and an import all agree with state.
 func mapOAuthApplicationSettingsToModel(ctx context.Context, settings *oauthApplicationSettings, model *OAuthApplicationSettingsResourceModel) diag.Diagnostics {
 	var diags diag.Diagnostics
 	scopes := func(values []string) types.Set {
 		if values == nil {
-			return types.SetNull(types.StringType)
+			values = []string{}
 		}
 		set, d := types.SetValueFrom(ctx, types.StringType, values)
 		diags.Append(d...)
