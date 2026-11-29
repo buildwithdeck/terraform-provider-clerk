@@ -55,6 +55,7 @@ type OAuthApplicationSettingsResourceModel struct {
 	ClientIDMetadataDocumentsAdvertised                    types.Bool   `tfsdk:"client_id_metadata_documents_advertised"`
 	ClientIDMetadataDocumentsOnlyAllowPreRegisteredClients types.Bool   `tfsdk:"client_id_metadata_documents_only_allow_pre_registered_clients"`
 	ClientIDMetadataDocumentsBlockImplicitlyAllowedClients types.Bool   `tfsdk:"client_id_metadata_documents_block_implicitly_allowed_clients"`
+	OIDCSignOutEnabled                                     types.Bool   `tfsdk:"oidc_sign_out_enabled"`
 }
 
 // oauthApplicationSettings is the API object returned by
@@ -72,6 +73,9 @@ type oauthApplicationSettings struct {
 	ClientIDMetadataDocumentsAdvertised                    bool     `json:"client_id_metadata_documents_advertised"`
 	ClientIDMetadataDocumentsOnlyAllowPreRegisteredClients bool     `json:"client_id_metadata_documents_only_allow_pre_registered_clients"`
 	ClientIDMetadataDocumentsBlockImplicitlyAllowedClients bool     `json:"client_id_metadata_documents_block_implicitly_allowed_clients"`
+	// OIDCSignOutEnabled is returned by the API but not documented in its
+	// spec, which also does not list it as a PATCH field.
+	OIDCSignOutEnabled bool `json:"oidc_sign_out_enabled"`
 }
 
 // updateOAuthApplicationSettingsParams is the PATCH body. Every field is
@@ -184,6 +188,14 @@ func (r *OAuthApplicationSettingsResource) Schema(_ context.Context, _ resource.
 				"Whether new unknown CIMD clients are rejected. Previously admitted and pre-registered clients stay admitted."),
 			"client_id_metadata_documents_block_implicitly_allowed_clients": optionalBool(
 				"Whether recorded implicitly allowed CIMD clients are rejected on future lookups. Does not revoke issued access tokens."),
+			"oidc_sign_out_enabled": schema.BoolAttribute{
+				Computed: true,
+				Description: "Whether OIDC sign-out is enabled, as reported by the API. Read-only: the field is " +
+					"returned by the API but not documented, and Clerk's API reference does not list it as updatable.",
+				PlanModifiers: []planmodifier.Bool{
+					boolplanmodifier.UseStateForUnknown(),
+				},
+			},
 		},
 	}
 }
@@ -346,5 +358,6 @@ func mapOAuthApplicationSettingsToModel(ctx context.Context, settings *oauthAppl
 	model.ClientIDMetadataDocumentsAdvertised = types.BoolValue(settings.ClientIDMetadataDocumentsAdvertised)
 	model.ClientIDMetadataDocumentsOnlyAllowPreRegisteredClients = types.BoolValue(settings.ClientIDMetadataDocumentsOnlyAllowPreRegisteredClients)
 	model.ClientIDMetadataDocumentsBlockImplicitlyAllowedClients = types.BoolValue(settings.ClientIDMetadataDocumentsBlockImplicitlyAllowedClients)
+	model.OIDCSignOutEnabled = types.BoolValue(settings.OIDCSignOutEnabled)
 	return diags
 }

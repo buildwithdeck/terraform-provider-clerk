@@ -44,6 +44,7 @@ resource "clerk_oauth_application_settings" "this" {
 ### Read-Only
 
 - `id` (String) Synthetic identifier for this singleton resource.
+- `oidc_sign_out_enabled` (Boolean) Whether OIDC sign-out is enabled, as reported by the API. Read-only: the field is returned by the API but not documented, and Clerk's API reference does not list it as updatable.
 
 ## Import
 

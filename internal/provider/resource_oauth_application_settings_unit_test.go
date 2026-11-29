@@ -28,7 +28,8 @@ const oauthSettingsResponse = `{
 	"pkce_required": true,
 	"client_id_metadata_documents_advertised": false,
 	"client_id_metadata_documents_only_allow_pre_registered_clients": false,
-	"client_id_metadata_documents_block_implicitly_allowed_clients": false
+	"client_id_metadata_documents_block_implicitly_allowed_clients": false,
+	"oidc_sign_out_enabled": true
 }`
 
 type recordedRequest struct {
@@ -94,6 +95,7 @@ func nullOAuthSettingsModel() OAuthApplicationSettingsResourceModel {
 		ClientIDMetadataDocumentsAdvertised: types.BoolNull(),
 		ClientIDMetadataDocumentsOnlyAllowPreRegisteredClients: types.BoolNull(),
 		ClientIDMetadataDocumentsBlockImplicitlyAllowedClients: types.BoolNull(),
+		OIDCSignOutEnabled: types.BoolNull(),
 	}
 }
 
@@ -158,6 +160,9 @@ func TestOAuthApplicationSettingsCreateSendsOnlyConfiguredAttributes(t *testing.
 	}
 	if !state.DynamicClientAllowedScopes.Equal(types.SetValueMust(types.StringType, []attr.Value{})) {
 		t.Errorf("null allowed scopes should be stored as an empty set, got %v", state.DynamicClientAllowedScopes)
+	}
+	if !state.OIDCSignOutEnabled.ValueBool() {
+		t.Errorf("oidc_sign_out_enabled not read from the response")
 	}
 	if !state.DefaultScopes.Equal(stringSet(t, "notes:read")) {
 		t.Errorf("default_scopes = %v", state.DefaultScopes)
@@ -318,6 +323,7 @@ func TestOAuthApplicationSettingsRemovedEmptyScopeSetMatchesPlan(t *testing.T) {
 	plan.ClientIDMetadataDocumentsAdvertised = types.BoolValue(false)
 	plan.ClientIDMetadataDocumentsOnlyAllowPreRegisteredClients = types.BoolValue(false)
 	plan.ClientIDMetadataDocumentsBlockImplicitlyAllowedClients = types.BoolValue(false)
+	plan.OIDCSignOutEnabled = types.BoolValue(true)
 	planValue := tfsdk.Plan{Schema: s.Schema}
 	if diags := planValue.Set(ctx, &plan); diags.HasError() {
 		t.Fatalf("building plan: %v", diags)
