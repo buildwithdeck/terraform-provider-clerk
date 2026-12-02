@@ -25,8 +25,10 @@ jobs:
   acceptance:
     needs: build
     # Fork PRs never receive repository secrets, so the acceptance run would
-    # fail before compiling a single test. Skip it there; maintainers run it
-    # via the safe-to-test label (see acceptance-fork.yml).
+    # fail before compiling a single test. Skip it there. To run it on a fork
+    # PR, a maintainer reviews the diff, then pushes that commit to a branch in
+    # this repository (gh pr checkout <n> && git push origin HEAD:fork-<n>) and
+    # runs this workflow on it (workflow_dispatch).
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
