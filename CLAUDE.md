@@ -41,7 +41,7 @@ The provider talks to two distinct Clerk APIs:
 
 | API | Key env var | Client | Resources |
 |-----|------------|--------|-----------|
-| **Instance API** | `CLERK_API_KEY` | `clerk-sdk-go/v2` (global `clerkgo.SetKey()`) | `jwt_template`, `organization`, `application_settings`, `allowlist_identifier`, `blocklist_identifier`, `redirect_url`, `instance_domain` |
+| **Instance API** | `CLERK_API_KEY` | `clerk-sdk-go/v2` (global `clerkgo.SetKey()`) | `jwt_template`, `organization`, `application_settings`, `oauth_application_settings`, `allowlist_identifier`, `blocklist_identifier`, `redirect_url`, `instance_domain` |
 | **Platform API** (beta) | `CLERK_PLATFORM_API_KEY` | Custom `PlatformClient` (raw HTTP) | `application`, `domain`, `instance_config` |
 
 Instance API resources use `clerkgo.SetKey()` globally + the SDK's typed request structs. Platform API resources use `PlatformClient` with manual JSON marshaling/HTTP calls.
@@ -65,7 +65,7 @@ Key conventions:
 - JSON metadata fields: stored as strings, normalized via `normalizeJSON()` helper
 - Timestamps: Clerk SDK returns milliseconds → converted to RFC3339 for Terraform state
 - Write-only fields (e.g., `signing_key`): never populated from API reads, state preserved from plan
-- Singleton resources (e.g., `application_settings`): use fixed ID, no ImportState, Delete just disables
+- Singleton resources (e.g., `application_settings`): use fixed ID. `application_settings` has no ImportState and Delete disables organizations; `oauth_application_settings` supports import and Delete only removes it from state, because resetting an authorization server could lock clients out
 
 ## Dependencies
 

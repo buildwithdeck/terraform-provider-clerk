@@ -122,6 +122,7 @@ func (p *ClerkProvider) Resources(_ context.Context) []func() resource.Resource 
 		NewBlocklistIdentifierResource,
 		NewSAMLConnectionResource,
 		NewOAuthApplicationResource,
+		NewOAuthApplicationSettingsResource,
 		NewAPIKeyResource,
 		NewMachineResource,
 		NewSvixWebhookResource,
