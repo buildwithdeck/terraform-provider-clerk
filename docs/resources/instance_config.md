@@ -3,12 +3,12 @@
 page_title: "clerk_instance_config Resource - clerk"
 subcategory: ""
 description: |-
-  Manages the configuration of a Clerk instance via the Platform API. This is a singleton resource — deleting it from state does not reset the instance configuration. The Platform API is a beta feature that must be enabled by Clerk.
+  Manages the configuration of a Clerk instance via the Platform API. This is a singleton resource — deleting it from state does not reset the instance configuration. The Platform API is a beta feature that must be enabled by Clerk. Import with the ID application_id/instance_id: the import stores the live config without the connection_* and connections_* keys, and the first plan after it reduces the config in state to the configured keys. When the live values already match, the apply sends no request to Clerk.
 ---
 
 # clerk_instance_config (Resource)
 
-Manages the configuration of a Clerk instance via the Platform API. This is a singleton resource — deleting it from state does not reset the instance configuration. The Platform API is a beta feature that must be enabled by Clerk.
+Manages the configuration of a Clerk instance via the Platform API. This is a singleton resource — deleting it from state does not reset the instance configuration. The Platform API is a beta feature that must be enabled by Clerk. Import with the ID application_id/instance_id: the import stores the live config without the connection_* and connections_* keys, and the first plan after it reduces the config in state to the configured keys. When the live values already match, the apply sends no request to Clerk.
 
 ## Example Usage
 
@@ -44,5 +44,10 @@ Import is supported using the following syntax:
 The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/commands/import) can be used, for example:
 
 ```shell
+# The import stores the live config without the connection_* and
+# connections_* keys, which can hold OAuth client secrets. The first plan after
+# the import shows an update that reduces the config in state to the keys in
+# your configuration. If the live values already match, the apply sends no
+# request to Clerk.
 terraform import clerk_instance_config.example <application_id>/<instance_id>
 ```
