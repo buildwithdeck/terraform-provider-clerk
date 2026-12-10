@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -65,7 +66,7 @@ func (r *InstanceConfigResource) Metadata(_ context.Context, req resource.Metada
 
 func (r *InstanceConfigResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Manages the configuration of a Clerk instance via the Platform API. This is a singleton resource — deleting it from state does not reset the instance configuration. The Platform API is a beta feature that must be enabled by Clerk.",
+		Description: "Manages the configuration of a Clerk instance via the Platform API. This is a singleton resource — deleting it from state does not reset the instance configuration. The Platform API is a beta feature that must be enabled by Clerk. Import with the ID application_id/instance_id: the import stores the live config without the connection_* and connections_* keys, and the first plan after it reduces the config in state to the configured keys. When the live values already match, the apply sends no request to Clerk.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:    true,
@@ -154,18 +155,26 @@ func (r *InstanceConfigResource) Read(ctx context.Context, req resource.ReadRequ
 		return
 	}
 
-	// Only keep the keys that the user originally specified in their config
-	// to avoid storing the entire API response and causing perpetual diffs.
-	var managedKeys map[string]interface{}
-	if err := json.Unmarshal([]byte(state.Config.ValueString()), &managedKeys); err != nil {
-		resp.Diagnostics.AddError(
-			"Unable to parse state config",
-			fmt.Sprintf("Could not parse existing config from state: %s", err.Error()),
-		)
-		return
+	var filtered map[string]interface{}
+	if state.Config.IsNull() || state.Config.IsUnknown() || state.Config.ValueString() == "" {
+		// Import: no config is in state yet, so the managed keys are not
+		// known. Store the live config without the keys that can hold
+		// secrets. The next plan narrows the config to the keys that the
+		// configuration sets.
+		filtered = withoutSecretKeys(fullConfig)
+	} else {
+		// Only keep the keys that the user originally specified in their config
+		// to avoid storing the entire API response and causing perpetual diffs.
+		var managedKeys map[string]interface{}
+		if err := json.Unmarshal([]byte(state.Config.ValueString()), &managedKeys); err != nil {
+			resp.Diagnostics.AddError(
+				"Unable to parse state config",
+				fmt.Sprintf("Could not parse existing config from state: %s", err.Error()),
+			)
+			return
+		}
+		filtered = filterConfigKeys(managedKeys, fullConfig)
 	}
-
-	filtered := filterConfigKeys(managedKeys, fullConfig)
 
 	configJSON, err := json.Marshal(filtered)
 	if err != nil {
@@ -210,10 +219,24 @@ func (r *InstanceConfigResource) Update(ctx context.Context, req resource.Update
 	appID := plan.ApplicationID.ValueString()
 	instID := plan.InstanceID.ValueString()
 
-	newVersion, err := r.client.UpdateInstanceConfig(ctx, appID, instID, configMap)
+	// After an import, state holds the full live config, so the first plan
+	// shows an update that only narrows state to the managed keys. When the
+	// live values already match the plan, skip the PATCH: there is nothing
+	// to change in Clerk.
+	liveConfig, liveVersion, err := r.client.GetInstanceConfig(ctx, appID, instID)
 	if err != nil {
-		resp.Diagnostics.AddError("Unable to update instance config", err.Error())
+		resp.Diagnostics.AddError("Unable to read instance config", err.Error())
 		return
+	}
+	newVersion := liveVersion
+	if !configMatchesLive(configMap, liveConfig) {
+		newVersion, err = r.client.UpdateInstanceConfig(ctx, appID, instID, configMap)
+		if err != nil {
+			resp.Diagnostics.AddError("Unable to update instance config", err.Error())
+			return
+		}
+	} else {
+		tflog.Debug(ctx, "Live instance config already matches the plan, skipping PATCH", map[string]any{"id": state.ID.ValueString()})
 	}
 
 	plan.ID = state.ID
@@ -250,6 +273,31 @@ func (r *InstanceConfigResource) ImportState(ctx context.Context, req resource.I
 	resp.State.SetAttribute(ctx, path.Root("application_id"), types.StringValue(parts[0]))
 	resp.State.SetAttribute(ctx, path.Root("instance_id"), types.StringValue(parts[1]))
 	resp.State.SetAttribute(ctx, path.Root("id"), types.StringValue(req.ID))
+}
+
+// isSecretConfigKey reports whether a top-level config key can hold secrets,
+// such as OAuth client secrets. Import does not store these keys in state.
+func isSecretConfigKey(key string) bool {
+	return strings.HasPrefix(key, "connection_") || strings.HasPrefix(key, "connections_")
+}
+
+// withoutSecretKeys returns a copy of apiConfig without the top-level keys
+// that can hold secrets.
+func withoutSecretKeys(apiConfig map[string]interface{}) map[string]interface{} {
+	result := make(map[string]interface{}, len(apiConfig))
+	for key, val := range apiConfig {
+		if isSecretConfigKey(key) {
+			continue
+		}
+		result[key] = val
+	}
+	return result
+}
+
+// configMatchesLive reports whether every key and value in planned is
+// already present in liveConfig. Keys that are only in liveConfig are ignored.
+func configMatchesLive(planned, liveConfig map[string]interface{}) bool {
+	return reflect.DeepEqual(planned, filterConfigKeys(planned, liveConfig))
 }
 
 // filterConfigKeys recursively filters apiConfig to only include the keys
