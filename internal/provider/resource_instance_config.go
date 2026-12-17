@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -176,8 +177,12 @@ func (r *InstanceConfigResource) Read(ctx context.Context, req resource.ReadRequ
 		return
 	}
 
+	// config_version covers the whole config, so only refresh it when a
+	// managed key changed to avoid drift from unmanaged settings.
+	if state.ConfigVersion.IsNull() || !reflect.DeepEqual(managedKeys, filtered) {
+		state.ConfigVersion = types.StringValue(configVersion)
+	}
 	state.Config = types.StringValue(string(configJSON))
-	state.ConfigVersion = types.StringValue(configVersion)
 
 	diags = resp.State.Set(ctx, &state)
 	resp.Diagnostics.Append(diags...)
