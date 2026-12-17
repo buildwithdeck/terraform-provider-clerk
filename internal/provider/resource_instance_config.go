@@ -155,7 +155,8 @@ func (r *InstanceConfigResource) Read(ctx context.Context, req resource.ReadRequ
 		return
 	}
 
-	var filtered map[string]interface{}
+	// managedKeys stays nil on import, so config_version is always refreshed.
+	var managedKeys, filtered map[string]interface{}
 	if state.Config.IsNull() || state.Config.IsUnknown() || state.Config.ValueString() == "" {
 		// Import: no config is in state yet, so the managed keys are not
 		// known. Store the live config without the keys that can hold
@@ -165,7 +166,6 @@ func (r *InstanceConfigResource) Read(ctx context.Context, req resource.ReadRequ
 	} else {
 		// Only keep the keys that the user originally specified in their config
 		// to avoid storing the entire API response and causing perpetual diffs.
-		var managedKeys map[string]interface{}
 		if err := json.Unmarshal([]byte(state.Config.ValueString()), &managedKeys); err != nil {
 			resp.Diagnostics.AddError(
 				"Unable to parse state config",
